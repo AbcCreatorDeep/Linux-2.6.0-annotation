@@ -1,4 +1,4 @@
-Tmpfs is a file system which keeps all files in virtual memory.
+Tmpfs is a file system which keeps all files in virtual memory ( 把物理内存当成 文件系统使用 ).
 
 
 Everything in tmpfs is temporary in the sense that no files will be

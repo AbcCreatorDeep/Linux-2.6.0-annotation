@@ -1082,7 +1082,7 @@ asmlinkage long sys_swapoff(const char __user * specialfile)
 		else
 			swap_info[prev].next = p - swap_info;
 		nr_swap_pages += p->pages;
-		total_swap_pages += p->pages;
+		 += p->pages;
 		p->flags |= SWP_WRITEOK;
 		swap_list_unlock();
 		goto out_dput;

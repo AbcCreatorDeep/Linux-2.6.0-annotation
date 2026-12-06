@@ -10,6 +10,7 @@
 struct page;
 struct address_space;
 
+// 代表一组页。类比于：java 的 array list
 struct pagevec {
 	unsigned nr;
 	int cold;

@@ -76,6 +76,12 @@ int rotate_reclaimable_page(struct page *page)
 /*
  * FIXME: speed this up?
  */
+
+/**
+ * 哪些页会被添加到 active_list 中？
+ * 1、能回收的页（设置了 flag 中包含 PG_lru 的页）
+ * 2、没有设置 PG_active  的页，也就是 当前页 之前处于非活动状态
+ **/  
 void activate_page(struct page *page)
 {
 	struct zone *zone = page_zone(page);
@@ -113,7 +119,11 @@ EXPORT_SYMBOL(mark_page_accessed);
  * lru_cache_add: add a page to the page lists
  * @page: the page to add
  */
+
+// 添加到 inactive_list 链表中，表示该页是 非活动的页
 static DEFINE_PER_CPU(struct pagevec, lru_add_pvecs) = { 0, };
+
+// 添加到 active_list 链表中，表示该页是 活动的页
 static DEFINE_PER_CPU(struct pagevec, lru_add_active_pvecs) = { 0, };
 
 void lru_cache_add(struct page *page)
@@ -121,7 +131,7 @@ void lru_cache_add(struct page *page)
 	struct pagevec *pvec = &get_cpu_var(lru_add_pvecs);
 
 	page_cache_get(page);
-	if (!pagevec_add(pvec, page))
+	if (!pagevec_add(pvec, page)) // 超出 arraylist 的容量，调用 __pagevec_lru_add 将 该页 添加到 zone->inactive_list 链表中
 		__pagevec_lru_add(pvec);
 	put_cpu_var(lru_add_pvecs);
 }
@@ -136,8 +146,11 @@ void lru_cache_add_active(struct page *page)
 	put_cpu_var(lru_add_active_pvecs);
 }
 
+// 将 PER CPU 的 lru_add_pvecs 和 lru_add_active_pvecs 中的页 
+// 添加到 zone->inactive_list 和 zone->active_list 链表中
 void lru_add_drain(void)
-{
+{	
+	// 存在两个 CPU 的 变量： lru_add_pvecs lru_add_active_pvecs 两个 都是 一组页
 	struct pagevec *pvec = &get_cpu_var(lru_add_pvecs);
 
 	if (pagevec_count(pvec))
@@ -276,10 +289,11 @@ void __pagevec_lru_add(struct pagevec *pvec)
 			if (zone)
 				spin_unlock_irq(&zone->lru_lock);
 			zone = pagezone;
-			spin_lock_irq(&zone->lru_lock);
+			spin_lock_irq(&zone->lru_lock); // 上自旋锁
 		}
 		if (TestSetPageLRU(page))
 			BUG();
+
 		add_page_to_inactive_list(zone, page);
 	}
 	if (zone)

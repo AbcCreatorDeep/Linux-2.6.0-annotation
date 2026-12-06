@@ -209,6 +209,9 @@ void __init fork_init(unsigned long mempages)
 {
 #ifndef __HAVE_ARCH_TASK_STRUCT_ALLOCATOR
 	/* create a slab on which task_structs can be allocated */
+
+
+	// 你创建建一个 代表 task_struct 的 slab 缓存，那么 ，是不是 需要一个描述 这个 slab 缓存的结构：kmem_cache_t
 	task_struct_cachep =
 		kmem_cache_create("task_struct",
 				  sizeof(struct task_struct),0,
@@ -240,7 +243,7 @@ static struct task_struct *dup_task_struct(struct task_struct *orig)
 
 	prepare_to_copy(orig);
 
-	tsk = alloc_task_struct();  // 分配新的 线程或者进程结构体
+	tsk = alloc_task_struct();  // 分配新的结构体
 	if (!tsk)
 		return NULL;
 
@@ -847,6 +850,8 @@ struct task_struct *copy_process(unsigned long clone_flags,
 		goto fork_out;
 
 	retval = -ENOMEM;
+
+	// 复制一个新的 task_struct 结构体，里面包含了当前进程的所有信息（懒加载，懒创建，懒初始化，技术： COW ）
 	p = dup_task_struct(current);
 	if (!p)
 		goto fork_out;
@@ -1152,6 +1157,7 @@ long do_fork(unsigned long clone_flags,
 			clone_flags |= CLONE_PTRACE;
 	}
 
+	// 不管是进程还是线程，在linux 内核 都是一个独立的 task_struct
 	p = copy_process(clone_flags, stack_start, regs, stack_size, parent_tidptr, child_tidptr);
 	/*
 	 * Do this prior waking up the new thread - the thread pointer

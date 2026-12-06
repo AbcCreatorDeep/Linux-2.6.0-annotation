@@ -284,6 +284,7 @@ struct signal_struct {
 
 #define MAX_PRIO		(MAX_RT_PRIO + 40)
 
+// 这个宏用来判断 任务 是不是 实时任务
 #define rt_task(p)		((p)->prio < MAX_RT_PRIO)
 
 /*

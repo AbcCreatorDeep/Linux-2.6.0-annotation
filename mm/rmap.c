@@ -381,6 +381,10 @@ out_unlock:
  * SWAP_SUCCESS	- we succeeded in removing all mappings
  * SWAP_AGAIN	- we missed a trylock, try again later
  * SWAP_FAIL	- the page is unswappable
+ * 
+ * 对于匿名页而言，现在需要将其从所有的进程的页表中移除，匿名页是指没有对应磁盘文件的页，比如堆栈、堆、BSS段等。 
+ * 通常是 mmap 不加 fd 分配的内存页。这里的意思是： 将这个页 的数据写回到磁盘的交换分区中，
+ * 然后将这个页从所有的进程的页表中移除。
  */
 int try_to_unmap(struct page * page)
 {
@@ -393,10 +397,13 @@ int try_to_unmap(struct page * page)
 		BUG();
 	if (!PageLocked(page))
 		BUG();
+
 	/* We need backing store to swap out a page. */
 	if (!page->mapping)
 		BUG();
 
+
+	// 当前页只映射了一个进程的 PTE ，那么直接解除一个就行了。mmap(MAP_PRIVATE) 的匿名页就是这种情况。
 	if (PageDirect(page)) {
 		ret = try_to_unmap_one(page, page->pte.direct);
 		if (ret == SWAP_SUCCESS) {
@@ -405,7 +412,8 @@ int try_to_unmap(struct page * page)
 		}
 		goto out;
 	}		
-
+	
+	// 多进程共享的页:mmap(MAP_SHARED) 的匿名页就是这种情况。
 	start = page->pte.chain;
 	for (pc = start; pc; pc = next_pc) {
 		int i;

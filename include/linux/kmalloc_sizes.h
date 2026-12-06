@@ -1,3 +1,6 @@
+// 每一个大小都是一个对应的 slab cache 结构：kmem_cache_t 
+
+
 #if (PAGE_SIZE == 4096)
 	CACHE(32)
 #endif

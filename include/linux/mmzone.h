@@ -75,9 +75,13 @@ struct zone {
 	/*
 	 * Commonly accessed fields:
 	 */
+	// 当前 zone 的空闲页的数量
 	unsigned long		free_pages;
 	spinlock_t		lock;
+
+	// 可以类比于：潜水运动的安全线。  pages_min < pages_low < pages_high
 	unsigned long		pages_min, pages_low, pages_high;
+	
 	spinlock_t		lru_lock;	
 	struct list_head	active_list;
 	struct list_head	inactive_list;

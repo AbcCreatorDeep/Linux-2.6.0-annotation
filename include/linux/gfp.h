@@ -70,6 +70,8 @@ static inline struct page * alloc_pages_node(int nid, unsigned int gfp_mask, uns
 		return NULL;
     // gfp_mask 的 低八位 的  高四位 用来表示 功能性用途， 
 	// 低2位 用来表示 在哪分配 ( 当前版本的 位置穴 只有3个，所以只需要两位的组合即可 )
+	// NORMAL->DMA
+	// DMA
 	return __alloc_pages(gfp_mask, order, NODE_DATA(nid)->node_zonelists + (gfp_mask & GFP_ZONEMASK));
 }
 //  当前为了简单理解，假设 当前 只有一个 package 的封装，也即：SMP

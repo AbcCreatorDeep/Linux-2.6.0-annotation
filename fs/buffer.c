@@ -139,13 +139,14 @@ void __wait_on_buffer(struct buffer_head * bh)
 	finish_wait(wqh, &wait);
 }
 
+// buffer cache 是基于 page cache 来实现的: 将一个页切割为 buffer 块使用
 static void
 __set_page_buffers(struct page *page, struct buffer_head *head)
 {
 	if (page_has_buffers(page))
 		buffer_error();
 	page_cache_get(page);
-	SetPagePrivate(page);
+	SetPagePrivate(page); // 当前该页用于作为 page cache
 	page->private = (unsigned long)head;
 }
 

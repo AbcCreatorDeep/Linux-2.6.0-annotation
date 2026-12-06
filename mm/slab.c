@@ -171,7 +171,7 @@ static unsigned long offslab_limit;
  * Slabs are chained into three list: fully used, partial, fully free slabs.
  */
 struct slab {
-	struct list_head	list;
+	struct list_head	list; // 挂在 fully used, partial, fully free slabs
 	unsigned long		colouroff;
 	void			*s_mem;		/* including colour offset */
 	unsigned int		inuse;		/* num of objs active in slab */
@@ -203,8 +203,8 @@ struct array_cache {
  */
 #define BOOT_CPUCACHE_ENTRIES	1
 struct arraycache_init {
-	struct array_cache cache;
-	void * entries[BOOT_CPUCACHE_ENTRIES];
+	struct array_cache cache; // 元数据
+	void * entries[BOOT_CPUCACHE_ENTRIES]; // 指向 slab 中的 slab 对象的指针
 };
 
 /*
@@ -216,6 +216,7 @@ struct arraycache_init {
  */
 struct kmem_list3 {
 	
+	// 三个链表：放了一部分的、全放完的、完全空闲的
 	struct list_head	slabs_partial;	/* partial list first, better asm code */
 	struct list_head	slabs_full;
 	struct list_head	slabs_free;
@@ -248,6 +249,7 @@ struct kmem_list3 {
 	
 struct kmem_cache_s {
 /* 1) per-cpu data, touched during every alloc/free */
+	//  指向一个数组空间，数组的每一项是 *array_cache 。所以这里需要分配两个空间：第一个是 array 的数组空间，第二个是 array_cache 空间
 	struct array_cache	*array[NR_CPUS];
 	unsigned int		batchcount;
 	unsigned int		limit;
@@ -482,11 +484,15 @@ static struct cache_names {
 #undef CACHE
 };
 
+
+// 本来该结构 应该有 kmallc 分配的，但是由于 通用内存slab 分配器还没有初始化，所以写死
 struct arraycache_init initarray_cache __initdata = { { 0, BOOT_CPUCACHE_ENTRIES, 1, 0} };
+
+
 struct arraycache_init initarray_generic __initdata = { { 0, BOOT_CPUCACHE_ENTRIES, 1, 0} };
 
-/* internal cache of cache description objs */
 static kmem_cache_t cache_cache = {
+/* internal cache of cache description objs */
 	.lists		= LIST3_INIT(cache_cache.lists),
 	.batchcount	= 1,
 	.limit		= BOOT_CPUCACHE_ENTRIES,
@@ -532,27 +538,36 @@ static void cache_estimate (unsigned long gfporder, size_t size,
 		 int flags, size_t *left_over, unsigned int *num)
 {
 	int i;
-	size_t wastage = PAGE_SIZE<<gfporder;
+	size_t wastage = PAGE_SIZE<<gfporder;  // 整个 slab 的大小 2^order * 4KB , size_t totalSize = 2^gfporder * PAGE_SIZE;
 	size_t extra = 0;
 	size_t base = 0;
 
+
+	// slab 的元数据 和 数据放在一起（默认），slub 直接就分开放
 	if (!(flags & CFLGS_OFF_SLAB)) {
 		base = sizeof(struct slab);
-		extra = sizeof(kmem_bufctl_t);
+		extra = sizeof(kmem_bufctl_t); // 用 数组 来表示的 空闲 slab 对象的链表
 	}
+
 	i = 0;
+	// 用 数组 来表示的 空闲 slab 对象的链表 ，比如: 1，2, 3 , 4  所以，一个slab 对象一个下标
+	// “好问题”：为什么不向下对齐？数据 16byte，向下对齐：0
 	while (i*size + L1_CACHE_ALIGN(base+i*extra) <= wastage)
 		i++;
+
+	// 后面一个不可用，因为超出去了
 	if (i > 0)
 		i--;
 
+	// slab 中对象数量不能超出限制
 	if (i > SLAB_LIMIT)
 		i = SLAB_LIMIT;
+		// 这里应该来个警告的
 
 	*num = i;
 	wastage -= i*size;
 	wastage -= L1_CACHE_ALIGN(base+i*extra);
-	*left_over = wastage;
+	*left_over = wastage; // 除了对象 和元数据以外 还剩多少 内存内碎片 。后续用 该 left_over / 组相连位移（低12位的高6位，默认位 第六位）即可
 }
 
 #define slab_error(cachep, msg) __slab_error(__FUNCTION__, cachep, msg)
@@ -671,6 +686,8 @@ void __init kmem_cache_init(void)
 	 * Fragmentation resistance on low memory - only use bigger
 	 * page orders on machines with more than 32MB of memory.
 	 */
+
+	// 物理内存大一点，那么就允许 多分配一些页 给到  slab 分配器
 	if (num_physpages > (32 << 20) >> PAGE_SHIFT)
 		slab_break_gfp_order = BREAK_GFP_ORDER_HI;
 
@@ -695,10 +712,34 @@ void __init kmem_cache_init(void)
 	init_MUTEX(&cache_chain_sem);
 	INIT_LIST_HEAD(&cache_chain);
 	list_add(&cache_cache.next, &cache_chain);
+
+
+	// 当前 情况： kmalloc 不可用，因为通用内存 slab 分配器还没有初始化
+	// 而当前 CPU 又需要一个 array_cache ，为什么？因为写死的工作流程： 
+	/**
+	 * 
+	 * 1、slab 分配： 先从 CPU 的高速缓存（array_cache）拿 slab 对象，若没有 退回到 所属的 kmem_cache_t 的 partial 拿 
+	 * 
+	 * 2、伙伴分配 ： 先从 CPU 的高速缓存（PCP）拿页，若没有 退回到 所属的 ZONE 的 freelist 拿 
+	 * 
+	 * 由于为了满足 slab 的分配机制：详见 看 上述 1。所以只是临时使用，该高速缓存只缓存 1 个 slab 对象，后续 通用内存分配器 完成初始化后，会替换掉
+	 * 当前这个临时的  array_cache
+	 * 
+	 * 还有没有别的解法：直接调用伙伴算法 分配一个 4kb 的页 临时使用，方法返回前释放即可
+	 *  */ 
+
 	cache_cache.array[smp_processor_id()] = &initarray_cache.cache;
 
+
+	// 根据 objsize 算出来 当前 可以使用的 着色偏移量 和 能放多少个 对象
+
+	//  C语言没有元组（{key:value}）只有单返回值，
+	// 所以这里没必要用一个 struct 返回，多余的复制而已，所以直接放入地址 ，&left_over, &cache_cache.num 属于 输出变量
 	cache_estimate(0, cache_cache.objsize, 0,
 			&left_over, &cache_cache.num);
+
+
+
 	if (!cache_cache.num)
 		BUG();
 
@@ -709,7 +750,9 @@ void __init kmem_cache_init(void)
 	/* 2+3) create the kmalloc caches */
 	sizes = malloc_sizes;
 	names = cache_names;
-
+	
+	// 循环创建： 32 、 64 、、、、、、、 一组 通用大小的通用 slab 分配器。 在调用 kmem_cache_create 之前，一定要先初始化 cache_cache。为什么？
+	// 因为 kmem_cache_create 中需要 从 cache_cache  获取元数据：kmem_cache_t 结构
 	while (sizes->cs_size) {
 		/* For performance, all the general caches are L1 aligned.
 		 * This should be particularly beneficial on SMP boxes, as it
@@ -728,6 +771,7 @@ void __init kmem_cache_init(void)
 			offslab_limit /= sizeof(kmem_bufctl_t);
 		}
 
+		// DMA 专用的
 		sizes->cs_dmacachep = kmem_cache_create(
 			names->name_dma, sizes->cs_size,
 			0, SLAB_CACHE_DMA|SLAB_HWCACHE_ALIGN, NULL, NULL);
@@ -737,15 +781,27 @@ void __init kmem_cache_init(void)
 		sizes++;
 		names++;
 	}
+
+
+	// 到这里，那么 内核的通用大小 slab 缓存已经完成初始化。意味着，可以使用 kmalloc 直接分配内存了
+	// 由此可见依赖关系链： kmem_cache_create 依赖  cache_cache ，cache_names 初始化依赖 kmem_cache_create， kmalloc 依赖 cache_names
+
 	/* 4) Replace the bootstrap head arrays */
 	{
 		void * ptr;
-		
+
+
+		//  cache_cache.array[smp_processor_id()] = &initarray_cache.cache; 写死的，放置在内核的 数据段 的 init 节中
+		// 而这里的 kmalloc 是动态分配，之前已经讲过了： initarray_cache 是 为了满足 前面的 slab 分配机制 1  而设置的临时的 cpu 高速缓存
+		// 由于为了满足 slab 的分配机制：详见 看 上述 1。所以只是临时使用，该高速缓存只缓存 1 个 slab 对象, 通用内存分配器 已经完成初始化后，需要替换掉
+	    // 之前那个临时的  array_cache
 		ptr = kmalloc(sizeof(struct arraycache_init), GFP_KERNEL);
+	
 		local_irq_disable();
 		BUG_ON(ac_data(&cache_cache) != &initarray_cache.cache);
 		memcpy(ptr, ac_data(&cache_cache), sizeof(struct arraycache_init));
-		cache_cache.array[smp_processor_id()] = ptr;
+		cache_cache.array[smp_processor_id()] = ptr; // 实际替换
+
 		local_irq_enable();
 	
 		ptr = kmalloc(sizeof(struct arraycache_init), GFP_KERNEL);
@@ -758,6 +814,7 @@ void __init kmem_cache_init(void)
 	}
 
 	/* 5) resize the head arrays to their final sizes */
+	// 前面都是临时的 kmem_cache_t 结构数据，现在将其初始化为 可用的 slab 缓存
 	{
 		kmem_cache_t *cachep;
 		down(&cache_chain_sem);
@@ -812,6 +869,8 @@ static inline void *kmem_getpages(kmem_cache_t *cachep, unsigned long flags)
 	flags |= cachep->gfpflags;
 	if (cachep->flags & SLAB_RECLAIM_ACCOUNT)
 		atomic_add(1<<cachep->gfporder, &slab_reclaim_pages);
+
+	// 从伙伴算法中拿到页
 	addr = (void*)__get_free_pages(flags, cachep->gfporder);
 	if (addr) {
 		int i = (1 << cachep->gfporder);
@@ -1083,6 +1142,8 @@ kmem_cache_create (const char *name, size_t size, size_t offset,
 		BUG();
 
 	/* Get cache's description obj. */
+
+	// 从  kmem_cache_t slab 缓存中获取一个slab 元数据描述结构
 	cachep = (kmem_cache_t *) kmem_cache_alloc(&cache_cache, SLAB_KERNEL);
 	if (!cachep)
 		goto opps;
@@ -1471,7 +1532,7 @@ static inline struct slab* alloc_slabmgmt (kmem_cache_t *cachep,
 		if (!slabp)
 			return NULL;
 	} else {
-		slabp = objp+colour_off;
+		slabp = objp+colour_off; // 首个对象地址直接相加 形成偏移量
 		colour_off += L1_CACHE_ALIGN(cachep->num *
 				sizeof(kmem_bufctl_t) + sizeof(struct slab));
 	}
@@ -1579,11 +1640,16 @@ static int cache_grow (kmem_cache_t * cachep, int flags)
 	spin_lock(&cachep->spinlock);
 
 	/* Get colour for the slab, and cal the next value. */
+
+	// 根据 offset 和 next 计算 下一个分配的新的伙伴页 ，首个对象 偏移多少？
 	offset = cachep->colour_next;
 	cachep->colour_next++;
+
+
+
 	if (cachep->colour_next >= cachep->colour)
 		cachep->colour_next = 0;
-	offset *= cachep->colour_off;
+	offset *= cachep->colour_off; // 0 , 64 , 128
 
 	spin_unlock(&cachep->spinlock);
 
@@ -1793,11 +1859,18 @@ retry:
 			goto alloc_done;
 		}
 	}
+	
+	
 	while (batchcount > 0) {
 		struct list_head *entry;
 		struct slab *slabp;
 		/* Get slab alloc is to come from. */
+
+		// 优先从 partial 的部分 可用的 slab 中拿
 		entry = l3->slabs_partial.next;
+
+
+
 		if (entry == &l3->slabs_partial) {
 			l3->free_touched = 1;
 			entry = l3->slabs_free.next;
@@ -1807,7 +1880,7 @@ retry:
 
 		slabp = list_entry(entry, struct slab, list);
 		check_slabp(cachep, slabp);
-		check_spinlock_acquired(cachep);
+		check_spinlock_acquired(cachep); // 上自旋锁
 		while (slabp->inuse < cachep->num && batchcount--) {
 			kmem_bufctl_t next;
 			STATS_INC_ALLOCED(cachep);
@@ -1913,7 +1986,7 @@ static inline void * __cache_alloc (kmem_cache_t *cachep, int flags)
 {
 	unsigned long save_flags;
 	void* objp;
-	struct array_cache *ac;
+	struct array_cache *ac; // 取当前 CPU 的 缓存 (TLS 优化)
 
 	cache_alloc_debugcheck_before(cachep, flags);
 
@@ -1926,7 +1999,7 @@ static inline void * __cache_alloc (kmem_cache_t *cachep, int flags)
 		STATS_INC_ALLOCHIT(cachep);
 		ac->touched = 1;
 		objp = ac_entry(ac)[--ac->avail];
-	} else {
+	} else { // 如果没有 怎么办？从全局里面 获取，那么 需要上锁
 		STATS_INC_ALLOCMISS(cachep);
 		objp = cache_alloc_refill(cachep, flags);
 	}

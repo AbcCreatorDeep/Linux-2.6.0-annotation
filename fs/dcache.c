@@ -1565,6 +1565,8 @@ static void __init dcache_init(unsigned long mempages)
 	 * flag could be removed here, to hint to the allocator that
 	 * it should not try to get multiple page regions.  
 	 */
+
+	// 这个 类似于 jvm 中的 softreference
 	dentry_cache = kmem_cache_create("dentry_cache",
 					 sizeof(struct dentry),
 					 0,

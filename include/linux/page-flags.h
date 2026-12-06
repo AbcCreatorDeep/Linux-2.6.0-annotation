@@ -155,7 +155,11 @@ extern void get_full_page_state(struct page_state *ret);
 #define ClearPageError(page)	clear_bit(PG_error, &(page)->flags)
 
 #define PageReferenced(page)	test_bit(PG_referenced, &(page)->flags)
+
+// 表示当前页正在被引用
 #define SetPageReferenced(page)	set_bit(PG_referenced, &(page)->flags)
+
+
 #define ClearPageReferenced(page)	clear_bit(PG_referenced, &(page)->flags)
 #define TestClearPageReferenced(page) test_and_clear_bit(PG_referenced, &(page)->flags)
 

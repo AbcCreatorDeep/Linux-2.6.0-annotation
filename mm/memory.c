@@ -1311,8 +1311,8 @@ out:
  * multithreaded programs. 
  */
 static int
+pte_t *page_table, pmd_t *pmd, int write_access,
 do_anonymous_page(struct mm_struct *mm, struct vm_area_struct *vma,
-		pte_t *page_table, pmd_t *pmd, int write_access,
 		unsigned long addr)
 {
 	pte_t entry;
@@ -1340,9 +1340,12 @@ do_anonymous_page(struct mm_struct *mm, struct vm_area_struct *vma,
 		pte_unmap(page_table);
 		spin_unlock(&mm->page_table_lock);
 
+		//从伙伴算法中 获取一个物理页
 		page = alloc_page(GFP_HIGHUSER);
+
 		if (!page)
 			goto no_mem;
+
 		clear_user_highpage(page, addr);
 
 		spin_lock(&mm->page_table_lock);
@@ -1357,7 +1360,10 @@ do_anonymous_page(struct mm_struct *mm, struct vm_area_struct *vma,
 		}
 		mm->rss++;
 		entry = pte_mkwrite(pte_mkdirty(mk_pte(page, vma->vm_page_prot)));
+		
+		// 添加到本地 TLS 的 CPU 的 active 链表
 		lru_cache_add_active(page);
+
 		mark_page_accessed(page);
 	}
 
@@ -1568,8 +1574,12 @@ static inline int handle_pte_fault(struct mm_struct *mm,
 		 * and the PTE updates will not touch it later. So
 		 * drop the lock.
 		 */
+		// 匿名页：mmap 不带 fd 说白就是 mmap 分配的内存（惰性分配: vma）
 		if (pte_none(entry))
 			return do_no_page(mm, vma, address, write_access, pte, pmd);
+
+	
+		// 当前vma虚拟内存映射的这个页是用来指向 磁盘上的一个文件，作为其中的映射（filemap）
 		if (pte_file(entry))
 			return do_file_page(mm, vma, address, write_access, pte, pmd);
 		return do_swap_page(mm, vma, address, pte, pmd, entry, write_access);

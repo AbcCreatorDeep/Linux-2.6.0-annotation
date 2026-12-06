@@ -525,7 +525,7 @@ static void free_hot_cold_page(struct page *page, int cold)
 	kernel_map_pages(page, 1, 0);
 	inc_page_state(pgfree);
 	free_pages_check(__FUNCTION__, page);
-	// 去当前 CPU 的 热页的缓存
+	// 取当前 CPU 的 热页的缓存
 	pcp = &zone->pageset[get_cpu()].pcp[cold];
 	local_irq_save(flags);
 
@@ -612,11 +612,30 @@ static struct page *buffered_rmqueue(struct zone *zone, int order, int cold)
  * zone untouched.
  */
 
-// 直接向 伙伴算法分配页 的 通用函数，这里的分配单位 只能是页
+/**
+ * 
+ * 直接向 伙伴算法分配页 的 通用函数，这里的分配单位 只能是页.
+ * 考虑一个问题：分配内存时，如果内存不足了， 是不是会涉及到 回收问题，自己考虑一下 如何回收？
+ * 伙伴算法中的页的去向有哪些：
+ * address_space（基数树）
+ * 1、mmap 不带 fd 的 匿名页（mmap -> mm_struct -> vma -> do_pagefault->alloc_page -> 填写 PTE 页表）
+ * 2、mmap  带 fd 的 文件页 （mmap -> mm_struct -> vma -> do_pagefault->alloc_page -> 填写 PTE 页表）
+ * 3、slab 
+ * 4、write 和 read 函数的 page cache 和 基于 page cache 构建的 buffer cache
+ * 
+ * 如果是 进程的 文件页：
+ * 1、如果是文件页 是干净的（没有被修改），那么直接释放
+ * 2、如果是文件页 不干净的（被修改过），那么先调用 FS 将脏页写出 ，然后 再释放
+ * 3、如果是匿名页 那么，如何释放？能不能释放？swap 分区
+ * 
+ * 所以，在linux 的内存管理机制中，除了必须了解 伙伴算法 和 slub slab 的原理以外，还需要重点了解内存回收机制，这是重点
+ * */
 struct page *
 __alloc_pages(unsigned int gfp_mask, unsigned int order,
 		struct zonelist *zonelist)
 {
+
+	// 如果涉及到回收，那么 必定会导致 当前分配任务的进程 阻塞，那么请问，有些场景 能不能阻塞？比如 中断上下文？
 	const int wait = gfp_mask & __GFP_WAIT;
 	unsigned long min;
 	struct zone **zones, *classzone;
@@ -627,19 +646,23 @@ __alloc_pages(unsigned int gfp_mask, unsigned int order,
 	int cold;
 	int do_retry;
 
+	// 自旋锁 能不能睡眠
 	might_sleep_if(wait);
 
-	cold = 0;
+	cold = 0; // 冷热页的概念
 	if (gfp_mask & __GFP_COLD)
 		cold = 1;
 
+	// 只需要分析：NORMAL->DMA
 	zones = zonelist->zones;  /* the list of zones suitable for gfp_mask */
-	classzone = zones[0]; 
+	classzone = zones[0];  // 记录优先分配的 zone
 	if (classzone == NULL)    /* no zones in the zonelist */
 		return NULL;
 
+
 	/* Go through the zonelist once, looking for a zone with enough free */
 	min = 1UL << order;
+
 	for (i = 0; zones[i] != NULL; i++) {
 		struct zone *z = zones[i];
 		unsigned long local_low;
@@ -649,22 +672,38 @@ __alloc_pages(unsigned int gfp_mask, unsigned int order,
 		 * dip their real-time paws a little deeper into reserves.
 		 */
 		local_low = z->pages_low;
-		if (rt_task(p))
+
+		// realtime task
+
+		// 实时任务需要将 low 减半？实时任务优先级比较高，为了避免走 该循环结束后的  
+		// 低于 low 的 回收动作，那么 主动放宽  low 水位线，使得 实时任务可以立即分配到内存
+		if (rt_task(p)) 
 			local_low >>= 1;
+
 		min += local_low;
 
-		if (z->free_pages >= min ||
-				(!wait && z->free_pages >= z->pages_high)) {
+		if (z->free_pages >= min || // 如果分配完  1UL << order 个页后，内存不会低于 Low
+				// 空闲内存较多，但是由于进程的上下文比较紧急，尽管分配大量内存后，可用内存低于水位线，也允许 分配
+				(!wait && z->free_pages >= z->pages_high)) { 
+			/**
+			 *  正常分配的代码：直接进入 zone的 freelist 里面去分配，分配逻辑：
+			 * 1、直接找到 order 所在的 freelist 链表，直接分配（头部直接取）
+			 * 2、若 order 所在的 freelist 链表 为空，那么 向 order + 1 上尝试分配 
+			 * 3、一直循环直到 MAX_ORDER - 1 找到后 拆分为两半向下  一直递归 到 要分配的 order 层级 ，
+			 *    每经过一个层级 切割一般 留在 当前 order 处 
+			 */
 			page = buffered_rmqueue(z, order, cold);
 			if (page)
 		       		goto got_pg;
 		}
-		min += z->pages_low * sysctl_lower_zone_protection;
+		// 向更低一级的 zone （备用 zone）分配内存，在这里就是 DMA
+		// 递增 需要 DMA  保留的页 的 个数，尽量不要 占用过多的 DMA  区域的 页，也就是：给 DMA 多留点页
+		min += z->pages_low * 1;
 	}
 
-	/* we're somewhat low on memory, failed to find what we needed */
+	// NORMAL 如果分配完内存后可用页低于 low，而且 DMA 也没额外的页可用了
 	for (i = 0; zones[i] != NULL; i++)
-		wakeup_kswapd(zones[i]);
+		wakeup_kswapd(zones[i]); // 这里是重点
 
 	/* Go through the zonelist again, taking __GFP_HIGH into account */
 	min = 1UL << order;
@@ -773,7 +812,7 @@ unsigned long __get_free_pages(unsigned int gfp_mask, unsigned int order)
 	page = alloc_pages(gfp_mask, order);
 	if (!page)
 		return 0;
-	return (unsigned long) page_address(page);
+	return (unsigned long) page_address(page); // 开启内核映射后，返回该页的虚拟地址： PAGE_OFFSET(0) + page->index * PAGE_SIZE
 }
 
 EXPORT_SYMBOL(__get_free_pages);

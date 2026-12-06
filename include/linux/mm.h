@@ -55,6 +55,7 @@ struct vm_area_struct {
 					   within vm_mm. */
 
 	/* linked list of VM areas per task, sorted by address */
+	// 所有的vma 通过地址排序，形成一个链表，mm->mmap 指向第一个 vma
 	struct vm_area_struct *vm_next;
 
 	pgprot_t vm_page_prot;		/* Access permissions of this VMA. */
@@ -173,18 +174,27 @@ struct page {
 	// 垃圾回收算法：引用计数法
 	atomic_t count;			/* Usage count, see below. */ 
 	struct list_head list;		/* ->mapping has some page lists. */
+
+
+	// 反向映射：当前页被放置到指定 inode 文件映射的 基数树中，也就是该页缓存了磁盘的文件数据
 	struct address_space *mapping;	/* The inode (or ...) we belong to. */
+
+
 	unsigned long index;		/* Our offset within mapping. */
 	struct list_head lru;		/* Pageout list, eg. active_list;
 					   protected by zone->lru_lock !! */
+
+	// 反向映射：指向引用了该 页的 PTE 信息
 	union {
 		struct pte_chain *chain;/* Reverse pte mapping pointer.
 					 * protected by PG_chainlock */
 		pte_addr_t direct;
 	} pte;
+
+	
 	// 这里没有使用 union，所以 低版本的内核 内存占用率 太高，其实在特定场景下，该 private 恒定为 空，比如 slab 分配后
 
-	// 高版本 对齐 进行了优化
+	// 反向映射： buffer cache 的私有数据，指向 buffer_head 链表的头部，buffer_head 链表中包含了该页缓存的磁盘块信息
 	unsigned long private;		/* mapping-private opaque data */
 
 	/*

@@ -270,6 +270,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 		page = list_entry(page_list->prev, struct page, lru);
 		list_del(&page->lru);
 
+		// 当前页 已经被锁定，不能被回收
 		if (TestSetPageLocked(page))
 			goto keep;
 
@@ -278,10 +279,17 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 			(*nr_mapped)++;
 
 		BUG_ON(PageActive(page));
+		/**
+		 * 考虑一个问题：
+		 * 1、如果我是在执行 IO 过程中，需要分配内存，结果内存不足，那么 进入到该函数
+		 * 2、该函数居然又在 执行 IO 操作 ？不可重入
+		 * 同理，FS 一样
+		 * 
+		 **/
 		may_enter_fs = (gfp_mask & __GFP_FS) ||
-				(PageSwapCache(page) && (gfp_mask & __GFP_IO));
+				(PageSwapCache(page) && (gfp_mask & __GFP_IO)); // 当前分配操作是否允许执行 IO 进入 swap 机制
 
-		if (PageWriteback(page))
+		if (PageWriteback(page))	// 当前页 正在被写回磁盘，不能被回收
 			goto keep_locked;
 
 		pte_chain_lock(page);
@@ -313,6 +321,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 		/*
 		 * The page is mapped into the page tables of one or more
 		 * processes. Try to unmap it here.
+		 * 匿名页映射
 		 */
 		if (page_mapped(page) && mapping) {
 			switch (try_to_unmap(page)) {
@@ -345,6 +354,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 		 * congestion state of the swapdevs.  Easy to fix, if needed.
 		 * See swapfile.c:page_queue_congested().
 		 */
+		//  文件映射页
 		if (PageDirty(page)) {
 			if (referenced)
 				goto keep_locked;
@@ -409,6 +419,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 		 * process address space (page_count == 0) it can be freed.
 		 * Otherwise, leave the page on the LRU so it is swappable.
 		 */
+		// buffer cache 的私有数据映射
 		if (PagePrivate(page)) {
 			if (!try_to_release_page(page, gfp_mask))
 				goto activate_locked;
@@ -501,6 +512,7 @@ shrink_cache(const int nr_pages, struct zone *zone,
 
 	pagevec_init(&pvec, 1);
 
+	// 主要考虑： 回收了哪些地方的页、哪些页属于 LRU 中 不常使用的、内核如何设计的 LRU 机制
 	lru_add_drain();
 	spin_lock_irq(&zone->lru_lock);
 	while (max_scan > 0 && ret < nr_pages) {
@@ -509,8 +521,11 @@ shrink_cache(const int nr_pages, struct zone *zone,
 		int nr_scan = 0;
 		int nr_freed;
 
+
+		// 添加到 inactive_list 表中的数据 怎么处理的，这里是重点
 		while (nr_scan++ < nr_to_process &&
 				!list_empty(&zone->inactive_list)) {
+
 			page = list_entry(zone->inactive_list.prev,
 						struct page, lru);
 
@@ -519,17 +534,23 @@ shrink_cache(const int nr_pages, struct zone *zone,
 
 			if (!TestClearPageLRU(page))
 				BUG();
+		    // 从 inactive 中移除
 			list_del(&page->lru);
+
+			// 如果任务 已经将该页释放：比如： buffer head 已经被 IO 调度器 刷出了 磁盘，进程调用 msync 将 mmap 的文件数据写回了磁盘
 			if (page_count(page) == 0) {
 				/* It is currently in pagevec_release() */
 				SetPageLRU(page);
 				list_add(&page->lru, &zone->inactive_list);
 				continue;
 			}
+			// 添加到 本地待处理链表中： 在内核中，链表的实现是 数据挂链表，等待后续被释放
 			list_add(&page->lru, &page_list);
 			page_cache_get(page);
 			nr_taken++;
 		}
+
+
 		zone->nr_inactive -= nr_taken;
 		zone->pages_scanned += nr_taken;
 		spin_unlock_irq(&zone->lru_lock);
@@ -539,8 +560,12 @@ shrink_cache(const int nr_pages, struct zone *zone,
 
 		max_scan -= nr_scan;
 		mod_page_state(pgscan, nr_scan);
+
+		// 开始处理这些页
 		nr_freed = shrink_list(&page_list, gfp_mask,
 					&max_scan, nr_mapped);
+
+
 		ret += nr_freed;
 		if (nr_freed <= 0 && list_empty(&page_list))
 			goto done;
@@ -588,6 +613,10 @@ done:
  * The downside is that we have to touch page->count against each page.
  * But we had to alter page->flags anyway.
  */
+
+
+// 遍历 active 中的页，找到 存在映射或者 buffer cache 的页，添加到 inactive 链表中
+// 等待 shrink cache 中遍历这个 inactive 链表 将 其中的 数据释放掉
 static void
 refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 			struct page_state *ps, int priority)
@@ -595,9 +624,12 @@ refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 	int pgmoved;
 	int pgdeactivate = 0;
 	int nr_pages = nr_pages_in;
+
+	// 三个局部变量节点
 	LIST_HEAD(l_hold);	/* The pages which were snipped off */
 	LIST_HEAD(l_inactive);	/* Pages to go onto the inactive_list */
 	LIST_HEAD(l_active);	/* Pages to go onto the active_list */
+
 	struct page *page;
 	struct pagevec pvec;
 	int reclaim_mapped = 0;
@@ -608,23 +640,34 @@ refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 	lru_add_drain();
 	pgmoved = 0;
 	spin_lock_irq(&zone->lru_lock);
+
+	// 遍历 active_list ，将其中符合 条件的 页 
 	while (nr_pages && !list_empty(&zone->active_list)) {
+
+		// 双链表的头节点的 prev 指针指向 尾节点。虽然是 双链表，
+		// 但是 active 链表中的 页 插入 和 拿 的动作 符合 单链表的 LRU 
+		// 头插 尾 拿
 		page = list_entry(zone->active_list.prev, struct page, lru);
 		prefetchw_prev_lru_page(page, &zone->active_list, flags);
+		// 只有 可以回收 的页 才会被放入到 LRU 链表中，这里需要从 active 中解除关联，所以将 LRU 标志位 清除
 		if (!TestClearPageLRU(page))
 			BUG();
 		list_del(&page->lru);
-		if (page_count(page) == 0) {
+
+		//  inactive 中的页： 映射到 文件 或者  作为 buffer head 使用。这些地方的页 才会被回收，如果我这个页 都没有人使用了，
+		//  添加到  inactive 链表中干啥？ 有啥用？又不回收
+		if (page_count(page) == 0) { 
 			/* It is currently in pagevec_release() */
 			SetPageLRU(page);
 			list_add(&page->lru, &zone->active_list);
-		} else {
+		} else { // 当前页 有地方在持有它，不能 进入 active 和 inactive
 			page_cache_get(page);
 			list_add(&page->lru, &l_hold);
 			pgmoved++;
 		}
 		nr_pages--;
 	}
+
 	zone->nr_active -= pgmoved;
 	spin_unlock_irq(&zone->lru_lock);
 
@@ -659,12 +702,17 @@ refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 	if (swap_tendency >= 100)
 		reclaim_mapped = 1;
 
+
+	// 遍历 active list 中的页 ，找到的 被其他地方持有的页。
+	// 将 文件映射页 和 page cache 中的页 收集起来，这些页 都是优先被回收的页
 	while (!list_empty(&l_hold)) {
 		page = list_entry(l_hold.prev, struct page, lru);
 		list_del(&page->lru);
+
+		// 当前 page 页 被映射到了 其他的进程的页表中（也就是有人在用这个页，这个页目前不解除映射的话 ，不能被回收）
 		if (page_mapped(page)) {
-			pte_chain_lock(page);
-			if (page_mapped(page) && page_referenced(page)) {
+			pte_chain_lock(page); // 有可能判断完成后内核其他地方在 操作这个 页表
+			if (page_mapped(page) && page_referenced(page)) { // 当前页仍然活动，且映射到进程中，那么添加到 l_active 中
 				pte_chain_unlock(page);
 				list_add(&page->lru, &l_active);
 				continue;
@@ -675,18 +723,17 @@ refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 				continue;
 			}
 		}
-		/*
-		 * FIXME: need to consider page_count(page) here if/when we
-		 * reap orphaned pages via the LRU (Daniel's locking stuff)
-		 */
-		if (total_swap_pages == 0 && !page->mapping &&
-						!PagePrivate(page)) {
+		// 现将  swap 设置为 0 ，也即 关闭了 swap 分区
+		if (total_swap_pages == 0 && !page->mapping  // 当前页没有被作为文件映射（mmap 指定 fd 的场景）
+			&&!PagePrivate(page)) { // 当前页没有被作为 buffer cache 使用
 			list_add(&page->lru, &l_active);
 			continue;
 		}
+		//  被作为文件映射 和 buffer cache 的页，都是可以优先被回收的页
+		// 优先将这些页 的 内容 刷出到 磁盘中，立即回收
 		list_add(&page->lru, &l_inactive);
 	}
-
+	// 处理的页都是批量处理，所以此时 初始化一个 page 向量（new  arraylist）
 	pagevec_init(&pvec, 1);
 	pgmoved = 0;
 	spin_lock_irq(&zone->lru_lock);
@@ -697,6 +744,7 @@ refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 			BUG();
 		if (!TestClearPageActive(page))
 			BUG();
+		// 将这些 页 添加到  待回收的 inactive 链表中（尾插法，move 的意思是：先解除原来的链表，再插入 &zone->inactive_list ）
 		list_move(&page->lru, &zone->inactive_list);
 		pgmoved++;
 		if (!pagevec_add(&pvec, page)) {
@@ -725,6 +773,7 @@ refill_inactive_zone(struct zone *zone, const int nr_pages_in,
 		if (TestSetPageLRU(page))
 			BUG();
 		BUG_ON(!PageActive(page));
+		// 如果上述判定是 活动页，那么重新插入到 zone->active_list 中，等价于对 active中原来的页 进行了一次 重新整理
 		list_move(&page->lru, &zone->active_list);
 		pgmoved++;
 		if (!pagevec_add(&pvec, page)) {
@@ -767,6 +816,7 @@ shrink_zone(struct zone *zone, int max_scan, unsigned int gfp_mask,
 	ratio = (unsigned long)nr_pages * zone->nr_active /
 				((zone->nr_inactive | 1) * 2);
 	atomic_add(ratio+1, &zone->refill_counter);
+
 	if (atomic_read(&zone->refill_counter) > SWAP_CLUSTER_MAX) {
 		int count;
 
@@ -780,8 +830,14 @@ shrink_zone(struct zone *zone, int max_scan, unsigned int gfp_mask,
 		if (count > SWAP_CLUSTER_MAX * 4)
 			count = SWAP_CLUSTER_MAX * 4;
 		atomic_sub(count, &zone->refill_counter);
+
 		refill_inactive_zone(zone, count, ps, priority);
 	}
+
+
+
+
+	// 直接看这里: active 和 inactive 的两个 LRU 链表
 	return shrink_cache(nr_pages, zone, gfp_mask,
 				max_scan, nr_mapped);
 }
@@ -855,6 +911,7 @@ shrink_caches(struct zone *classzone, int priority, int *total_scanned,
  * excessive rotation of the inactive list, which is _supposed_ to be an LRU,
  * yes?
  */
+// 这里 也是重点，还会涉及到 OOMKILLer
 int try_to_free_pages(struct zone *cz,
 		unsigned int gfp_mask, unsigned int order)
 {
@@ -893,7 +950,9 @@ int try_to_free_pages(struct zone *cz,
 		/* Take a nap, wait for some writeback to complete */
 		blk_congestion_wait(WRITE, HZ/10);
 		if (cz - cz->zone_pgdat->node_zones < ZONE_HIGHMEM) {
+
 			shrink_slab(total_scanned, gfp_mask);
+			
 			if (reclaim_state) {
 				nr_reclaimed += reclaim_state->reclaimed_slab;
 				reclaim_state->reclaimed_slab = 0;
@@ -935,9 +994,10 @@ static int balance_pgdat(pg_data_t *pgdat, int nr_pages, struct page_state *ps)
 
 	inc_page_state(pageoutrun);
 
+	// 类比于： 强引用、软引用
 	for (i = 0; i < pgdat->nr_zones; i++) {
 		struct zone *zone = pgdat->node_zones + i;
-
+		// 遍历每一个 zone，设置 每一个zone 的 临时优先级
 		zone->temp_priority = DEF_PRIORITY;
 	}
 
@@ -956,10 +1016,10 @@ static int balance_pgdat(pg_data_t *pgdat, int nr_pages, struct page_state *ps)
 			if (nr_pages && to_free > 0) {	/* Software suspend */
 				to_reclaim = min(to_free, SWAP_CLUSTER_MAX*8);
 			} else {			/* Zone balancing */
-				to_reclaim = zone->pages_high-zone->free_pages;
+				// 最大回收多少个页： low -> high 之间的页，最大 超出 high
+				to_reclaim = zone->pages_high - zone->free_pages;
 				if (to_reclaim <= 0)
 					continue;
-			}
 			zone->temp_priority = priority;
 			all_zones_ok = 0;
 			max_scan = zone->nr_inactive >> priority;
@@ -967,8 +1027,12 @@ static int balance_pgdat(pg_data_t *pgdat, int nr_pages, struct page_state *ps)
 				max_scan = to_reclaim * 2;
 			if (max_scan < SWAP_CLUSTER_MAX)
 				max_scan = SWAP_CLUSTER_MAX;
+			
+			// 核心回收逻辑(前面的代码就是定量：回收多少个页结束)
 			to_free -= shrink_zone(zone, max_scan, GFP_KERNEL,
 					to_reclaim, &nr_mapped, ps, priority);
+
+
 			if (i < ZONE_HIGHMEM) {
 				reclaim_state->reclaimed_slab = 0;
 				shrink_slab(max_scan + nr_mapped, GFP_KERNEL);
@@ -1036,15 +1100,20 @@ int kswapd(void *p)
 	 */
 	tsk->flags |= PF_MEMALLOC|PF_KSWAPD;
 
-	for ( ; ; ) {
+	for ( ; ; ) { // 初始化后 死循环 直到 系统 结束
 		struct page_state ps;
 
 		if (current->flags & PF_FREEZE)
 			refrigerator(PF_IOTHREAD);
+
 		prepare_to_wait(&pgdat->kswapd_wait, &wait, TASK_INTERRUPTIBLE);
-		schedule();
+
+		schedule(); // 被伙伴算法分配函数唤醒
+
 		finish_wait(&pgdat->kswapd_wait, &wait);
+
 		get_page_state(&ps);
+
 		balance_pgdat(pgdat, 0, &ps);
 	}
 }
@@ -1053,11 +1122,13 @@ int kswapd(void *p)
  * A zone is low on free memory, so wake its kswapd task to service it.
  */
 void wakeup_kswapd(struct zone *zone)
-{
+{	
 	if (zone->free_pages > zone->pages_low)
 		return;
+	// 当前 zone 所属的 pgdat 的 kswapd 已经被唤醒了
 	if (!waitqueue_active(&zone->zone_pgdat->kswapd_wait))
 		return;
+	//  否则 直接唤醒（NUMA 上 一个 NODE 一个 kswapd）
 	wake_up_interruptible(&zone->zone_pgdat->kswapd_wait);
 }
 
@@ -1097,7 +1168,7 @@ static int __init kswapd_init(void)
 	pg_data_t *pgdat;
 	swap_setup();
 	for_each_pgdat(pgdat)// NUMA 中 ，每一个 NUMA 的节点一个 kswapd
-		kernel_thread(kswapd, pgdat, CLONE_KERNEL);
+		kernel_thread(kswapd, pgdat, CLONE_KERNEL);  // 启动一个内核线程，执行 kswapd 函数
 	total_memory = nr_free_pagecache_pages();
 	return 0;
 }
