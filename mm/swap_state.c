@@ -23,6 +23,7 @@ static struct backing_dev_info swap_backing_dev_info = {
 
 extern struct address_space_operations swap_aops;
 
+// swap file inode 的 address_space 结构体，描述了 swap file 的页缓存信息
 struct address_space swapper_space = {
 	.page_tree	= RADIX_TREE_INIT(GFP_ATOMIC),
 	.page_lock	= SPIN_LOCK_UNLOCKED,
@@ -117,7 +118,7 @@ int add_to_swap(struct page * page)
 		BUG();
 
 	for (;;) {
-		entry = get_swap_page();
+		entry = get_swap_page(); // 分配一个 swap slot 代表了 磁盘上的 swap file 的某个空间
 		if (!entry.val)
 			return 0;
 
@@ -139,6 +140,8 @@ int add_to_swap(struct page * page)
 
 		/*
 		 * Add it to the swap cache and mark it dirty
+		 * 磁盘上的 swap file 文件 属不属于 文件？既然属于文件，那么必然有 inode，有 inode 必然有 page cache
+		 * 
 		 */
 		err = add_to_page_cache(page, &swapper_space,
 					entry.val, GFP_ATOMIC);
@@ -148,9 +151,16 @@ int add_to_swap(struct page * page)
 
 		switch (err) {
 		case 0:				/* Success */
-			SetPageUptodate(page);
+
+			// 此时 已经分配了 磁盘上的 swap file 文件的某个空间，并且已经把该页缓存到 swap file 的 page cache 中了
+
+			SetPageUptodate(page); 
+
+			
 			ClearPageDirty(page);
+
 			set_page_dirty(page);
+
 			INC_CACHE_INFO(add_total);
 			return 1;
 		case -EEXIST:

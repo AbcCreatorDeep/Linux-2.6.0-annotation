@@ -1579,7 +1579,8 @@ int try_to_release_page(struct page *page, int gfp_mask)
 
 	if (!PageLocked(page))
 		BUG();
-	if (PageWriteback(page))
+
+	if (PageWriteback(page)) // 可能IO已经执行完成
 		return 0;
 	
 	if (mapping && mapping->a_ops->releasepage)

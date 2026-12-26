@@ -220,6 +220,7 @@ int copy_page_range(struct mm_struct *dst, struct mm_struct *src,
 	if (is_vm_hugetlb_page(vma))
 		return copy_hugetlb_page_range(dst, src, vma);
 
+	// 当前 要完成 父子进程共享同一个页，所以： 这里 必须分配 pte_chain
 	pte_chain = pte_chain_alloc(GFP_ATOMIC);
 	if (!pte_chain) {
 		spin_unlock(&dst->page_table_lock);
@@ -228,7 +229,7 @@ int copy_page_range(struct mm_struct *dst, struct mm_struct *src,
 		if (!pte_chain)
 			goto nomem;
 	}
-	
+	// MAP_SHARED -> VM_SHARED
 	cow = (vma->vm_flags & (VM_SHARED | VM_MAYWRITE)) == VM_MAYWRITE;
 	src_pgd = pgd_offset(src, address)-1;
 	dst_pgd = pgd_offset(dst, address)-1;
@@ -312,6 +313,8 @@ skip_copy_pte_range:
 				/*
 				 * If it's a COW mapping, write protect it both
 				 * in the parent and the child
+				 *  将父进程的那个 PTE 设置为不可写
+				 *  父子进程只要写了这个page，立马触发 do_pagefault ，然后分配新页，复制旧页
 				 */
 				if (cow) {
 					ptep_set_wrprotect(src_pte);

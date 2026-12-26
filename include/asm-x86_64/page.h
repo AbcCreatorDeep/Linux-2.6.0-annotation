@@ -125,6 +125,7 @@ extern __inline__ int get_order(unsigned long size)
 #define pfn_valid(pfn)		((pfn) < max_mapnr)
 #endif
 
+// 1、现将该地址转换为物理地址 2、转换为页号
 #define virt_to_page(kaddr)	pfn_to_page(__pa(kaddr) >> PAGE_SHIFT)
 #define virt_addr_valid(kaddr)	pfn_valid(__pa(kaddr) >> PAGE_SHIFT)
 #define pfn_to_kaddr(pfn)      __va((pfn) << PAGE_SHIFT)

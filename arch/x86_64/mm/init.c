@@ -161,6 +161,7 @@ void __set_fixmap (enum fixed_addresses idx, unsigned long phys, pgprot_t prot)
 
 unsigned long __initdata table_start, table_end; 
 
+// 这里引用了 head.s 中的后面两个页表
 extern pmd_t temp_boot_pmds[]; 
 
 static  struct c { 

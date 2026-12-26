@@ -251,7 +251,7 @@ void __pagevec_release(struct pagevec *pvec)
 
 /*
  * pagevec_release() for pages which are known to not be on the LRU
- *
+ * 批量释放的 buffer ，也就是 固定大小的 ArrayList 满了，那么批量释放
  * This function reinitialises the caller's pagevec.
  */
 void __pagevec_release_nonlru(struct pagevec *pvec)

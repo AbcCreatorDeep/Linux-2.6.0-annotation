@@ -16,6 +16,8 @@ static int mlock_fixup(struct vm_area_struct * vma,
 	int pages;
 	int ret = 0;
 
+	// 为什么要切分？ 因为 锁定是对 vma 结构 设置VM_LOCKED 标志位，
+	// 而 vma 结构是连续的内存区域，如果要锁定其中的一部分，就需要切分 vma 结构
 	if (newflags == vma->vm_flags)
 		goto out;
 
@@ -32,7 +34,7 @@ static int mlock_fixup(struct vm_area_struct * vma,
 			goto out;
 		}
 	}
-	
+
 	spin_lock(&mm->page_table_lock);
 	vma->vm_flags = newflags;
 	spin_unlock(&mm->page_table_lock);
@@ -65,7 +67,7 @@ static int do_mlock(unsigned long start, size_t len, int on)
 		return -EINVAL;
 	if (end == start)
 		return 0;
-	vma = find_vma(current->mm, start);
+	vma = find_vma(current->mm, start); // 红黑树找
 	if (!vma || vma->vm_start > start)
 		return -ENOMEM;
 

@@ -55,16 +55,19 @@ union futex_key {
 		struct inode *inode;
 		int offset;
 	} shared;
+
 	struct {
 		unsigned long uaddr;
 		struct mm_struct *mm;
 		int offset;
 	} private;
+
 	struct {
 		unsigned long word;
 		void *ptr;
 		int offset;
 	} both;
+
 };
 
 /*
@@ -77,7 +80,9 @@ union futex_key {
  * wake up q->waiters, then make the second condition true.
  */
 struct futex_q {
+
 	struct list_head list;
+
 	wait_queue_head_t waiters;
 
 	/* Which hash list lock to use. */
@@ -109,9 +114,12 @@ static struct vfsmount *futex_mnt;
  */
 static struct futex_hash_bucket *hash_futex(union futex_key *key)
 {
+	// 减少 hash 冲突
 	u32 hash = jhash2((u32*)&key->both.word,
 			  (sizeof(key->both.word)+sizeof(key->both.ptr))/4,
 			  key->both.offset);
+
+
 	return &futex_queues[hash & ((1 << FUTEX_HASHBITS)-1)];
 }
 
@@ -119,10 +127,11 @@ static struct futex_hash_bucket *hash_futex(union futex_key *key)
  * Return 1 if two futex_keys are equal, 0 otherwise.
  */
 static inline int match_futex(union futex_key *key1, union futex_key *key2)
-{
+{	
+	// 这里只需要对应于 MAP_PRIVATE 的线程共享的 即可： uaddr 相同、mm_struct 
 	return (key1->both.word == key2->both.word
 		&& key1->both.ptr == key2->both.ptr
-		&& key1->both.offset == key2->both.offset);
+		&& key1->both.offset == key2->both.offset); // 有没有考虑下： 在 MAP_PRIVATE 时，这一步判断是多余的
 }
 
 /*
@@ -157,6 +166,7 @@ static int get_futex_key(unsigned long uaddr, union futex_key *key)
 	 * it's in a shared or private mapping.  So check vma first.
 	 */
 	vma = find_extend_vma(mm, uaddr);
+
 	if (unlikely(!vma))
 		return -EFAULT;
 
@@ -175,6 +185,8 @@ static int get_futex_key(unsigned long uaddr, union futex_key *key)
 	 * VM_MAYSHARE here, not VM_SHARED which is restricted to shared
 	 * mappings of _writable_ handles.
 	 */
+
+	
 	if (likely(!(vma->vm_flags & VM_MAYSHARE))) {
 		key->private.mm = mm;
 		key->private.uaddr = uaddr;
@@ -280,6 +292,9 @@ static inline void wake_futex(struct futex_q *q)
 /*
  * Wake up all waiters hashed on the physical page that is mapped
  * to this virtual address:
+ * 
+ * 1、若使用futex 实现互斥锁，那么 nr_wake 恒定为 1
+ * 2、若使用futex 实现条件队列，那么 nr_wake 可以根据 唤醒个数调整，比如 signalAll
  */
 static int futex_wake(unsigned long uaddr, int nr_wake)
 {
@@ -292,6 +307,7 @@ static int futex_wake(unsigned long uaddr, int nr_wake)
 	down_read(&current->mm->mmap_sem);
 
 	ret = get_futex_key(uaddr, &key);
+
 	if (unlikely(ret != 0))
 		goto out;
 	// 标准的hashmap 操作
@@ -300,6 +316,8 @@ static int futex_wake(unsigned long uaddr, int nr_wake)
 	head = &bh->chain;
 
 	list_for_each_entry_safe(this, next, head, list) {
+
+		// match_futex  可以类比于： java 的 hashmap 的 hash 对比 和 equals 对比
 		if (match_futex (&this->key, &key)) {  // 遍历链表找到对应地址的 key
 			wake_futex(this); 
 			// 在当前版本中，唤醒 个数 无效，都会产生伪唤醒问题 ，高版本修复了：构建唤醒链，然后 批量唤醒
@@ -393,13 +411,20 @@ static inline void queue_me(struct futex_q *q, int fd, struct file *filp)
 	q->filp = filp;
 
 	init_waitqueue_head(&q->waiters);
+
 	// 只要 key 相同，hash 一定相同
 	get_key_refs(&q->key);
+
 	bh = hash_futex(&q->key);
+
+	// 锁机制
 	q->lock_ptr = &bh->lock;
+
 	// 上自旋锁，将 当前 futex_q 插入到 链表中
 	spin_lock(&bh->lock);
+
 	list_add_tail(&q->list, &bh->chain);
+
 	spin_unlock(&bh->lock);
 }
 
@@ -455,6 +480,7 @@ static int futex_wait(unsigned long uaddr, int val, unsigned long time)
 
 	// 权限校验  和 设置 q.key 值
 	ret = get_futex_key(uaddr, &q.key); 
+
 	if (unlikely(ret != 0))
 		goto out_release_sem;
 	// 让当前  线程进入等待节点
@@ -467,7 +493,9 @@ static int futex_wait(unsigned long uaddr, int val, unsigned long time)
 	 * We hold the mmap semaphore, so the mapping cannot have changed
 	 * since we looked it up.
 	 */
-	//  读取当前用户传递的 uaddr 的地址中的值
+	//  读取当前用户传递的 uaddr 的地址中的值（用户态 释放了 锁）
+
+
 	// get_user 和 copy_from_user 作用：从用户态获取值，放入内核态
 	if (get_user(curval, (int *)uaddr) != 0) {
 		ret = -EFAULT;
@@ -479,6 +507,7 @@ static int futex_wait(unsigned long uaddr, int val, unsigned long time)
 		goto out_unqueue; // 出队，重新回到用户态，抢你的锁去
 	}
 	
+
 	// 这里用户态获取所得线程释放锁了怎么办？
 	/*
 	 * Now the futex is queued and we have checked the data, we
@@ -486,6 +515,8 @@ static int futex_wait(unsigned long uaddr, int val, unsigned long time)
 	 */	
 	up_read(&current->mm->mmap_sem);
 
+
+	// 此时 用户态的锁 仍旧没有释放
 	/*
 	 * There might have been scheduling since the queue_me(), as we
 	 * cannot hold a spinlock across the get_user() in case it
@@ -497,13 +528,15 @@ static int futex_wait(unsigned long uaddr, int val, unsigned long time)
 
 	/* add_wait_queue is the barrier after __set_current_state. */
 	__set_current_state(TASK_INTERRUPTIBLE);
+
 	add_wait_queue(&q.waiters, &wait); // 将当前线程等待节点放入 futex_q 中的 waiters 队列
 	/*
 	 * !list_empty() is safe here without any lock.
 	 * q.lock_ptr != 0 is not safe, because of ordering against wakeup.
 	 */
 	if (likely(!list_empty(&q.list)))
-		time = schedule_timeout(time); // 超时等待
+		time = schedule_timeout(time); // 切换线程 ，如果 time 时间指定的话，使用超时 等待
+
 	__set_current_state(TASK_RUNNING);
 
 	/*
@@ -641,12 +674,20 @@ long do_futex(unsigned long uaddr, int op, int val, unsigned long timeout,
 	int ret;
 
 	switch (op) {
+		
 	case FUTEX_WAIT:
 		ret = futex_wait(uaddr, val, timeout);
 		break;
+		
 	case FUTEX_WAKE:
 		ret = futex_wake(uaddr, val);
 		break;
+
+
+
+
+
+
 	case FUTEX_FD:
 		/* non-zero val means F_SETOWN(getpid()) & F_SETSIG(val) */
 		ret = futex_fd(uaddr, val);

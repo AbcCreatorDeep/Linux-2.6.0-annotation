@@ -292,6 +292,8 @@ static inline int dup_mmap(struct mm_struct * mm, struct mm_struct * oldmm)
 	mmlist_nr++;
 	spin_unlock(&mmlist_lock);
 
+
+	// 复制 父进程的匿名映射，在这里完成了 cow （深复制）
 	for (mpnt = current->mm->mmap ; mpnt ; mpnt = mpnt->vm_next) {
 		struct file *file;
 
@@ -375,6 +377,9 @@ static inline void mm_free_pgd(struct mm_struct * mm)
 spinlock_t mmlist_lock __cacheline_aligned_in_smp = SPIN_LOCK_UNLOCKED;
 int mmlist_nr;
 
+
+// 专用 slab 分配器
+
 #define allocate_mm()	(kmem_cache_alloc(mm_cachep, SLAB_KERNEL))
 #define free_mm(mm)	(kmem_cache_free(mm_cachep, (mm)))
 
@@ -392,7 +397,7 @@ static struct mm_struct * mm_init(struct mm_struct * mm)
 	mm->default_kioctx = (struct kioctx)INIT_KIOCTX(mm->default_kioctx, *mm);
 	mm->free_area_cache = TASK_UNMAPPED_BASE;
 
-	if (likely(!mm_alloc_pgd(mm))) {
+	if (likely(!mm_alloc_pgd(mm))) { // 分配页目录表：空的
 		mm->def_flags = 0;
 		return mm;
 	}
@@ -534,11 +539,13 @@ static int copy_mm(unsigned long clone_flags, struct task_struct * tsk)
 	}
 
 	retval = -ENOMEM;
+	// 独立 mm_struct
 	mm = allocate_mm();
 	if (!mm)
 		goto fail_nomem;
 
 	/* Copy the current MM stuff.. */
+    // 全盘复制：浅复制
 	memcpy(mm, oldmm, sizeof(*mm));
 	if (!mm_init(mm))
 		goto fail_nomem;

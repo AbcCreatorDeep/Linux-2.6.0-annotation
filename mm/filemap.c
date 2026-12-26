@@ -251,9 +251,10 @@ int add_to_page_cache(struct page *page, struct address_space *mapping,
 	if (error == 0) {
 		page_cache_get(page);
 		spin_lock(&mapping->page_lock);
+		// 直接插入 基数树 
 		error = radix_tree_insert(&mapping->page_tree, offset, page);
 		if (!error) {
-			SetPageLocked(page);
+			SetPageLocked(page); // 该页已经被锁定，不能被回收
 			___add_to_page_cache(page, mapping, offset);
 		} else {
 			page_cache_release(page);

@@ -248,6 +248,8 @@ static void handle_write_error(struct address_space *mapping,
 
 /*
  * shrink_list returns the number of reclaimed pages
+  传递进来的page_list 是一个链表，里面的页都是 inactive 链表中的页，且都是可以被回收的页。
+  该函数会遍历这个链表，尝试回收其中的页，并将无法回收的页重新添加到链表中。
  */
 static int
 shrink_list(struct list_head *page_list, unsigned int gfp_mask,
@@ -260,8 +262,11 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 	int ret = 0;
 
 	cond_resched();
-
+	
+	// 从 inactive 中释放的页 通通都作为 cold 页处理
 	pagevec_init(&freed_pvec, 1);
+
+	// 直接遍历处理
 	while (!list_empty(page_list)) {
 		struct page *page;
 		int may_enter_fs;
@@ -300,35 +305,41 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 			goto activate_locked;
 		}
 
+		// 指向 address_space 结构体（基数树），该结构体描述了该页缓存的磁盘文件信息
 		mapping = page->mapping;
 
 #ifdef CONFIG_SWAP
 		/*
 		 * Anonymous process memory without backing store. Try to
 		 * allocate it some swap space here.
-		 *
+		 * 条件：
+		 * 1、 当前页已经被映射到进程的页表
+		 * 2、 当前页属于匿名页（没有映射到磁盘文件）
+		 * 3、 当前页没有私有数据（指向 buffer head）
 		 * XXX: implement swap clustering ?
 		 */
 		if (page_mapped(page) && !mapping && !PagePrivate(page)) {
 			pte_chain_unlock(page);
-			if (!add_to_swap(page))
+			if (!add_to_swap(page)) // 分配保存匿名页的 swap 区域空间中的某个 slot 中（磁盘上 swap 文件中某个区域）
 				goto activate_locked;
 			pte_chain_lock(page);
-			mapping = page->mapping;
+			mapping = page->mapping; // 该页已经被映射到 swap file 的 page cache 中了
 		}
 #endif /* CONFIG_SWAP */
+		// 虽然该页 被设置了 swap 空间的元数据，但是还没有被写入
 
 		/*
 		 * The page is mapped into the page tables of one or more
 		 * processes. Try to unmap it here.
-		 * 匿名页映射
+		 * 页存在进程页表映射，此时该页还被添加到了 page cache 
 		 */
+
 		if (page_mapped(page) && mapping) {
-			switch (try_to_unmap(page)) {
+			switch (try_to_unmap(page)) { // 解除进程页表映射
 			case SWAP_FAIL:
 				pte_chain_unlock(page);
+				case SWAP_AGAIN:
 				goto activate_locked;
-			case SWAP_AGAIN:
 				pte_chain_unlock(page);
 				goto keep_locked;
 			case SWAP_SUCCESS:
@@ -336,7 +347,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 			}
 		}
 		pte_chain_unlock(page);
-
+		// 至此，当前页已经被解除进程页表映射了，且该页还被添加到了 page cache 中（或者本身已经映射了 文件的话，那么也在文件的 page cache 中）
 		/*
 		 * If the page is dirty, only perform writeback if that write
 		 * will be non-blocking.  To prevent this allocation from being
@@ -354,7 +365,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 		 * congestion state of the swapdevs.  Easy to fix, if needed.
 		 * See swapfile.c:page_queue_congested().
 		 */
-		//  文件映射页
+		//  当前页需要写出？比如： 文件映射页 的数据内容 和 磁盘上的不一致、匿名映射页需要写出到 swap file 中
 		if (PageDirty(page)) {
 			if (referenced)
 				goto keep_locked;
@@ -369,7 +380,7 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 			if (!may_write_to_queue(mapping->backing_dev_info))
 				goto keep_locked;
 			spin_lock(&mapping->page_lock);
-			if (test_clear_page_dirty(page)) {
+			if (test_clear_page_dirty(page)) { // 将这个写出：文件映射、匿名映射分配了 swap 空间
 				int res;
 				struct writeback_control wbc = {
 					.sync_mode = WB_SYNC_NONE,
@@ -382,9 +393,14 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 				spin_unlock(&mapping->page_lock);
 
 				SetPageReclaim(page);
+
+				// 直接写即可（进入 buffer cache？）
 				res = mapping->a_ops->writepage(page, &wbc);
+
 				if (res < 0)
 					handle_write_error(mapping, page, res);
+
+
 				if (res == WRITEPAGE_ACTIVATE) {
 					ClearPageReclaim(page);
 					goto activate_locked;
@@ -393,6 +409,8 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 					/* synchronous write or broken a_ops? */
 					ClearPageReclaim(page);
 				}
+
+				// 看这里！不是已经写了吗？ 为啥还要添加会 LRU 中？记住：这里只是提交到了 IO 调度器，并没有 同步写出
 				goto keep;
 			}
 			spin_unlock(&mapping->page_lock);
@@ -421,6 +439,8 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 		 */
 		// buffer cache 的私有数据映射
 		if (PagePrivate(page)) {
+			// 为什么 可以这里尝试去释放？因为 buffer cache 是 IO 调度的最后一步，有可能此时这个页中的 buffer cache
+			// 数据 ，已经被 IO 调度器 写出到了磁盘，那么此时可以立马释放该页
 			if (!try_to_release_page(page, gfp_mask))
 				goto activate_locked;
 			if (!mapping && page_count(page) == 1)
@@ -460,6 +480,8 @@ shrink_list(struct list_head *page_list, unsigned int gfp_mask,
 free_it:
 		unlock_page(page);
 		ret++;
+
+		// 释放页回到 伙伴算法，此时 ，先将这些要归还的页 放入到 freed_pvec 数组中（当 Arraylist看）
 		if (!pagevec_add(&freed_pvec, page))
 			__pagevec_release_nonlru(&freed_pvec);
 		continue;
@@ -813,9 +835,10 @@ shrink_zone(struct zone *zone, int max_scan, unsigned int gfp_mask,
 	 * just to make sure that the kernel will slowly sift through the
 	 * active list.
 	 */
+	// 根据 两者的比例 来动态调整 一次 从 active中获取多少个页放入 inactive
 	ratio = (unsigned long)nr_pages * zone->nr_active /
 				((zone->nr_inactive | 1) * 2);
-	atomic_add(ratio+1, &zone->refill_counter);
+	atomic_add(ratio+1, &zone->refill_counter); // 至少从 active 中转移一个页到 inactive 中，逐步缓慢的 进行 LRU 淘汰
 
 	if (atomic_read(&zone->refill_counter) > SWAP_CLUSTER_MAX) {
 		int count;
@@ -1016,8 +1039,14 @@ static int balance_pgdat(pg_data_t *pgdat, int nr_pages, struct page_state *ps)
 			if (nr_pages && to_free > 0) {	/* Software suspend */
 				to_reclaim = min(to_free, SWAP_CLUSTER_MAX*8);
 			} else {			/* Zone balancing */
+
+
+				
 				// 最大回收多少个页： low -> high 之间的页，最大 超出 high
 				to_reclaim = zone->pages_high - zone->free_pages;
+
+
+
 				if (to_reclaim <= 0)
 					continue;
 			zone->temp_priority = priority;

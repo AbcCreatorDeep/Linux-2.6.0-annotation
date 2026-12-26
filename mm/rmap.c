@@ -294,7 +294,10 @@ out_unlock:
 static int FASTCALL(try_to_unmap_one(struct page *, pte_addr_t));
 static int try_to_unmap_one(struct page * page, pte_addr_t paddr)
 {
+
+	// 想知道一个 PTE 中存在哪些数据，请参考 intel 开发手册 第三卷
 	pte_t *ptep = rmap_ptep_map(paddr);
+	// 通常内核结构都是数据对齐的，所以常常利用低位来保存额外的数据，所以这里需要将 低位 额外保存的数据清 0 
 	unsigned long address = ptep_to_address(ptep);
 	struct mm_struct * mm = ptep_to_mm(ptep);
 	struct vm_area_struct * vma;
@@ -322,15 +325,17 @@ static int try_to_unmap_one(struct page * page, pte_addr_t paddr)
 	}
 
 	/* The page is mlock()d, we cannot swap it out. */
+	// 业务需求： 某些内存页 不允许被 LRU 进入 SWAP 空间，某些 页可以，
+	// 那么就可以灵活调用 mlock 来完成这个需求，同时也满足  swap 空间的使用
 	if (vma->vm_flags & VM_LOCKED) {
 		ret = SWAP_FAIL;
 		goto out_unlock;
 	}
 
 	/* Nuke the page table entry. */
-	flush_cache_page(vma, address);
-	pte = ptep_get_and_clear(ptep);
-	flush_tlb_page(vma, address);
+	flush_cache_page(vma, address);  // 先刷新 CPU 高速缓存，避免数据不一致（Intel有自动回写和嗅探机制存在，所以 等于空操作）
+	pte = ptep_get_and_clear(ptep); // 先获取该 PTE 的数据，然后清空该 PTE 的数据，避免数据不一致
+	flush_tlb_page(vma, address); //  刷 TLB
 
 	if (PageSwapCache(page)) {
 		/*
@@ -339,9 +344,11 @@ static int try_to_unmap_one(struct page * page, pte_addr_t paddr)
 		 */
 		swp_entry_t entry = { .val = page->index };
 		swap_duplicate(entry);
+		// 将 swap 空间的元数据 写到 PTE 中，这样当该页被访问时
+		// 就可以通过 PTE 中的元数据找到 swap 空间的磁盘位置，然后将该页从 swap 空间中读回到内存中
 		set_pte(ptep, swp_entry_to_pte(entry));
 		BUG_ON(pte_file(*ptep));
-	} else {
+	} else {  // 考虑一下这个 页 是 标准的 mmap（fd）的文件映射页（留个作业：为什么是 文件映射页 这里要保存文件偏移量）
 		unsigned long pgidx;
 		/*
 		 * If a nonlinear mapping then store the file page offset
@@ -360,7 +367,8 @@ static int try_to_unmap_one(struct page * page, pte_addr_t paddr)
 	if (pte_dirty(pte))
 		set_page_dirty(page);
 
-	mm->rss--;
+	mm->rss--; // 实际占用物理页的数量 - 1
+	
 	page_cache_release(page);
 	ret = SWAP_SUCCESS;
 

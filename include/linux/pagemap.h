@@ -143,7 +143,7 @@ static inline void ___add_to_page_cache(struct page *page,
 		struct address_space *mapping, unsigned long index)
 {
 	list_add(&page->list, &mapping->clean_pages);
-	page->mapping = mapping;
+	page->mapping = mapping; // 一旦关联，说明当前页 就属于 page cache 中的页了
 	page->index = index;
 
 	mapping->nrpages++;

@@ -703,9 +703,14 @@ __alloc_pages(unsigned int gfp_mask, unsigned int order,
 
 	// NORMAL 如果分配完内存后可用页低于 low，而且 DMA 也没额外的页可用了
 	for (i = 0; zones[i] != NULL; i++)
-		wakeup_kswapd(zones[i]); // 这里是重点
+		wakeup_kswapd(zones[i]); // 这里是重点 异步回收（已经讲完了）
 
 	/* Go through the zonelist again, taking __GFP_HIGH into account */
+
+
+
+	// 前一个循环使用 low 作为分配界定点，这里使用 min，再下沉一个等级
+	// @todo	学生已晕，先打住
 	min = 1UL << order;
 	for (i = 0; zones[i] != NULL; i++) {
 		unsigned long local_min;
@@ -817,6 +822,7 @@ unsigned long __get_free_pages(unsigned int gfp_mask, unsigned int order)
 
 EXPORT_SYMBOL(__get_free_pages);
 
+// 伙伴算法 分配页后，清零该页的内容。类比于：cmalloc
 unsigned long get_zeroed_page(unsigned int gfp_mask)
 {
 	struct page * page;
@@ -842,7 +848,7 @@ void __pagevec_free(struct pagevec *pvec)
 {
 	int i = pagevec_count(pvec);
 
-	while (--i >= 0)
+	while (--i >= 0) // 丢到 CPU 的 PCP
 		free_hot_cold_page(pvec->pages[i], pvec->cold);
 }
 

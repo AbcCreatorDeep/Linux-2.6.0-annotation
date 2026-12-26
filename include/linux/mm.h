@@ -55,6 +55,7 @@ struct vm_area_struct {
 					   within vm_mm. */
 
 	/* linked list of VM areas per task, sorted by address */
+	
 	// 所有的vma 通过地址排序，形成一个链表，mm->mmap 指向第一个 vma
 	struct vm_area_struct *vm_next;
 
@@ -187,8 +188,8 @@ struct page {
 	// 反向映射：指向引用了该 页的 PTE 信息
 	union {
 		struct pte_chain *chain;/* Reverse pte mapping pointer.
-					 * protected by PG_chainlock */
-		pte_addr_t direct;
+					 * protected by PG_chainlock */ // 父子进程共享，就需要保存两个指针，用这个
+		pte_addr_t direct; // 只有一个 映射：也就是单进程自己用这个页，就用这个指针
 	} pte;
 
 	
@@ -493,7 +494,8 @@ static inline int set_page_dirty(struct page *page)
 {
 	if (page->mapping) {
 		int (*spd)(struct page *);
-
+		// 执行 page cache 的回调函数，通知当前 页 需要被标记为 dirty，使得 不同 设备的
+		// page cache 完成 标记脏页的回调动作，通常 都是直接设置为 PG_DIRTY
 		spd = page->mapping->a_ops->set_page_dirty;
 		if (spd)
 			return (*spd)(page);

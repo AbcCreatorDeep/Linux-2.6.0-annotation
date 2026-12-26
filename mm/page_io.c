@@ -106,7 +106,7 @@ int swap_writepage(struct page *page, struct writeback_control *wbc)
 	inc_page_state(pswpout);
 	SetPageWriteback(page);
 	unlock_page(page);
-	submit_bio(WRITE, bio);
+	submit_bio(WRITE, bio); //  提交 IO 调度器
 out:
 	return ret;
 }
@@ -131,6 +131,7 @@ out:
 }
 
 struct address_space_operations swap_aops = {
+	// 将该匿名页写出到 swapfile 中，由  shrink_list 函数调用
 	.writepage	= swap_writepage,
 	.readpage	= swap_readpage,
 	.sync_page	= block_sync_page,

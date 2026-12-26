@@ -299,6 +299,8 @@ ENTRY(level2_ident_pgt)
 	.quad	0x0000000002400183
 	.quad	0x0000000002600183
 	/* Temporary mappings for the super early allocator in arch/x86_64/mm/init.c */
+	// 这是干啥的？和 4gb 32位 虚拟内存的高端内存映射 留出来的  128M 的虚拟内存 一样，都是用来临时映射 当前
+	// 页表 没有覆盖的 物理页，通过这两个 也表项用来访问 其他 物理页
 	.globl temp_boot_pmds
 temp_boot_pmds:
 	.fill	492,8,0
